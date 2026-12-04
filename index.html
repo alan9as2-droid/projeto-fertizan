@@ -576,12 +576,98 @@
     // Formatação monetária em Real Brasileiro (BRL)
     const brl = (n) => n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
-    // Estado inicial das cotações do dia
+    // Cotações carregadas da planilha pública do Google.
+    // A planilha deve manter as colunas: Produto | Unidade | Preço (R$) | Atualizado em.
+    const PLANILHA_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vSKZEV2Nw6y68ggahE8sJWiCQfjAirG2CcbsOljlEd0m4FHu6y98ycoLNtR-7_cNA0OAdL0xEEn4zQE/pub?gid=992000681&single=true&output=csv";
+
+    // Valores de reserva: aparecem se a planilha estiver temporariamente indisponível.
     let cotacoesAtuais = [
       { produto: "Soja", unidade: "Saca 60 kg", preco: 139.00, variacao: 0 },
       { produto: "Milho", unidade: "Saca 60 kg", preco: 54.00, variacao: 0 },
-      { produto: "Trigo", unidade: "Saca 60 kg", preco: 81.00, variacao: 0 },
+      { produto: "Trigo PH 78", unidade: "Saca 60 kg", preco: 81.00, variacao: 0 },
     ];
+
+    function separarLinhaCSV(linha) {
+      const campos = [];
+      let campo = "", aspas = false;
+      for (let i = 0; i < linha.length; i++) {
+        const ch = linha[i];
+        if (ch === '"' && linha[i + 1] === '"' && aspas) { campo += '"'; i++; }
+        else if (ch === '"') aspas = !aspas;
+        else if (ch === ',' && !aspas) { campos.push(campo.trim()); campo = ""; }
+        else campo += ch;
+      }
+      campos.push(campo.trim());
+      return campos;
+    }
+
+    function converterPreco(valor) {
+      const limpo = String(valor || "").replace(/R\$\s?/g, "").replace(/\s/g, "");
+      if (!limpo) return NaN;
+      const normalizado = limpo.includes(",")
+        ? limpo.replace(/\./g, "").replace(",", ".")
+        : limpo;
+      const numero = Number(normalizado);
+      return Number.isFinite(numero) ? numero : NaN;
+    }
+
+    function converterDataPlanilha(valor) {
+      if (!valor) return "";
+      const br = valor.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/);
+      if (br) return valor;
+      const data = new Date(valor);
+      return Number.isNaN(data.getTime()) ? valor : data.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+    }
+
+    async function carregarCotacoesPlanilha() {
+      const dataEl = document.getElementById("cotacao-data");
+      const statusEl = document.getElementById("cotacao-status-msg");
+      try {
+        const resposta = await fetch(PLANILHA_CSV_URL + "&_=" + Date.now(), { cache: "no-store" });
+        if (!resposta.ok) throw new Error("HTTP " + resposta.status);
+        const csv = (await resposta.text()).replace(/^\uFEFF/, "");
+        const linhas = csv.split(/\r?\n/).filter((linha) => linha.trim());
+        if (linhas.length < 2) throw new Error("Planilha sem linhas de preços");
+
+        const cabecalho = separarLinhaCSV(linhas[0]).map((v) => v.toLowerCase());
+        const idxProduto = cabecalho.indexOf("produto");
+        const idxUnidade = cabecalho.indexOf("unidade");
+        const idxPreco = cabecalho.findIndex((v) => v.includes("preço") || v.includes("preco"));
+        const idxData = cabecalho.findIndex((v) => v.includes("atualizado"));
+        if (idxProduto < 0 || idxPreco < 0) throw new Error("Confira os títulos das colunas da planilha");
+
+        const dados = linhas.slice(1).map(separarLinhaCSV).map((colunas) => {
+          const preco = converterPreco(colunas[idxPreco]);
+          return {
+            produto: colunas[idxProduto] || "",
+            unidade: (idxUnidade >= 0 && colunas[idxUnidade]) || "Saca 60 kg",
+            preco,
+            variacao: 0,
+            data: idxData >= 0 ? (colunas[idxData] || "") : ""
+          };
+        }).filter((item) => item.produto && Number.isFinite(item.preco));
+
+        if (!dados.length) throw new Error("Nenhum preço válido encontrado na planilha");
+        cotacoesAtuais = dados;
+        renderCotacoes();
+
+        const datas = dados.map((item) => item.data).filter(Boolean);
+        if (dataEl) dataEl.textContent = datas.length
+          ? "Atualizado: " + converterDataPlanilha(datas[0])
+          : "Preços recebidos da planilha";
+        if (statusEl) {
+          statusEl.textContent = "Conectado à planilha";
+          statusEl.classList.remove("hidden");
+        }
+      } catch (erro) {
+        console.warn("Não foi possível carregar as cotações da planilha:", erro);
+        if (dataEl) dataEl.textContent = "Não foi possível atualizar — exibindo último valor disponível";
+        if (statusEl) {
+          statusEl.textContent = "Verifique a planilha";
+          statusEl.classList.remove("hidden");
+        }
+      }
+    }
 
     // Gera o badge visual de alta, baixa ou estabilidade
     function renderVariacaoBadge(variacao) {
@@ -820,6 +906,8 @@
       setupEscolhaFilial();
       setupPrevisaoTempo();
       renderCotacoes();
+      carregarCotacoesPlanilha();
+      setInterval(() => { if (!document.hidden) carregarCotacoesPlanilha(); }, 5 * 60 * 1000);
       setupMobileMenu();
       setupProdutoCards();
       setupOrcamentoForm();
