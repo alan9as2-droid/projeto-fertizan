@@ -840,13 +840,15 @@
         const t = Date.parse(item.time);
         if (t < agora - 3600000) return;
         const k = chave(t);
-        if (!dias.has(k)) dias.set(k, { data: k, temps: [], ventos: [], chuva: 0 });
+        if (!dias.has(k)) dias.set(k, { data: k, temps: [], ventos: [], chuva: 0, simbolos: [] });
         const d = dias.get(k);
         const agoraItem = item.data.instant.details;
         d.temps.push(agoraItem.air_temperature);
         d.ventos.push(agoraItem.wind_speed * 3.6); // m/s para km/h
-        const horas = item.data.next_1_hours ? 1 : 6;
-        const periodo = item.data.next_1_hours || item.data.next_6_hours;
+        const horas = item.data.next_1_hours ? 1 : item.data.next_6_hours ? 6 : 12;
+        const periodo = item.data.next_1_hours || item.data.next_6_hours || item.data.next_12_hours;
+        const codigoTempo = periodo?.summary?.symbol_code || "";
+        if (codigoTempo) d.simbolos.push(codigoTempo);
         if (periodo && t >= chuvaAte) {
           d.chuva += periodo.details.precipitation_amount || 0;
           chuvaAte = t + horas * 3600000;
@@ -859,7 +861,22 @@
         max: Math.round(Math.max(...d.temps)),
         chuva: d.chuva,
         vento: Math.round(Math.max(...d.ventos)),
+        simbolo: d.simbolos.sort((a, b) => d.simbolos.filter((v) => v === b).length - d.simbolos.filter((v) => v === a).length)[0] || "",
       }));
+    }
+
+    function iconeDoTempo(codigo) {
+      const c = String(codigo).toLowerCase();
+      if (/rain|sleet|snow|thunder/.test(c)) {
+        return '<i data-lucide="cloud-rain" class="mx-auto h-10 w-10 text-sky-600" aria-label="Chuva"></i>';
+      }
+      if (/clearsky|fair/.test(c)) {
+        return '<i data-lucide="sun" class="mx-auto h-10 w-10 text-amber-500" aria-label="Sol"></i>';
+      }
+      if (/partlycloudy/.test(c)) {
+        return '<i data-lucide="cloud-sun" class="mx-auto h-10 w-10 text-amber-500" aria-label="Parcialmente nublado"></i>';
+      }
+      return '<i data-lucide="cloud" class="mx-auto h-10 w-10 text-slate-500" aria-label="Nublado"></i>';
     }
 
     function setupPrevisaoTempo() {
@@ -884,13 +901,15 @@
           if (atual !== cidade) return; // o usuário já trocou de cidade
           lista.innerHTML = dias.map((d) => {
             const nome = d.hoje ? "Hoje" : new Date(d.data + "T12:00:00-03:00").toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "America/Sao_Paulo" });
-            return `<li class="rounded-xl border border-slate-200 bg-background p-4">
+            return `<li class="rounded-xl border border-slate-200 bg-background p-4 text-center">
               <p class="text-sm font-bold capitalize text-slate-900">${nome}</p>
-              <p class="mt-1 font-display text-xl font-extrabold text-primary">${d.min}° / ${d.max}°C</p>
+              <div class="my-3">${iconeDoTempo(d.simbolo)}</div>
+              <p class="font-display text-xl font-extrabold text-primary">${d.min}° / ${d.max}°C</p>
               <p class="mt-1 text-xs text-slate-600">Chuva: ${d.chuva.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mm</p>
             </li>`;
           }).join("");
-          status.textContent = "Temperaturas mínima e máxima e chuva";
+          status.textContent = "Temperaturas, condição do tempo e volume de chuva";
+          if (window.lucide) window.lucide.createIcons();
         } catch (err) {
           console.warn("Não foi possível carregar a previsão:", err);
           if (atual === cidade) status.textContent = "Previsão indisponível no momento. Tente novamente mais tarde.";
